@@ -144,6 +144,7 @@ def _uninstrument_openai_v2():
 
         OpenAIInstrumentor().uninstrument()
     except ImportError:
+        # The integration extra is optional, so teardown is a no-op when absent.
         pass
 
 
