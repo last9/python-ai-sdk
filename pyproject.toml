@@ -51,6 +51,20 @@ dependencies = [
 otlp = [
     "opentelemetry-exporter-otlp-proto-grpc>=1.20.0",
 ]
+# Tested, mutually compatible set for install(instrument_openai=True).
+# - opentelemetry-util-genai 1.2b0/1.3b0 removed the public
+#   opentelemetry.util.genai.instruments module that
+#   opentelemetry-instrumentation-openai-v2 2.4b0 imports, and its
+#   own requirement (>=0.4b0.dev) is unbounded, so a fresh resolve
+#   picks a version that breaks the import. Pin the working set.
+# - openai 3.62.2 depends on the httpx2 fork, while the instrumentor
+#   imports httpx directly, so httpx must be declared here.
+openai = [
+    "opentelemetry-instrumentation-openai-v2>=2.4b0,<3",
+    "opentelemetry-util-genai>=1.1b0,<1.2b0",
+    "openai>=1.26.0",
+    "httpx>=0.23.0",
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",

@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **`install(capture_content=True)` now actually captures content.** It sets
+  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_AND_EVENT` instead of
+  `true`: the util-genai handler behind `opentelemetry-instrumentation-openai-v2`
+  2.4b0 rejects `true` and silently defaults to `NO_CONTENT`, so the documented
+  path produced metadata-only spans. A preset legacy `true` is upgraded to
+  `SPAN_AND_EVENT`; every other explicitly set value is preserved, and
+  `capture_content=False` keeps an existing environment policy in place rather
+  than force-disabling it.
+- **`install()` warns instead of silently skipping instrumentation.** When
+  `opentelemetry-instrumentation-openai-v2` cannot be imported (missing
+  package, missing `httpx`, or an incompatible `opentelemetry-util-genai`
+  such as 1.2b0/1.3b0), or when `OpenAIInstrumentor().instrument()` returns
+  without attaching (OTel's dependency-conflict admission check), `install()`
+  logs an actionable warning naming the problem and the fix. `InstallHandle`
+  gained `openai_instrumented` and `openai_instrumentation_error` so callers
+  can detect it programmatically.
+- `install()` passes its tracer and logger providers to
+  `OpenAIInstrumentor().instrument()` explicitly, so instrumentation works even
+  when `set_global=False` (previously the instrumentor attached to the OTel
+  global provider and produced no spans).
+- **`Last9LogToSpanProcessor` promotes the new-convention
+  `gen_ai.client.inference.operation.details` event** (the only event
+  openai-v2 2.4b0 emits, streaming or not): input messages become
+  `gen_ai.prompt` / `gen_ai.prompt.{i}.*`, output messages become
+  `gen_ai.completion` / `gen_ai.completion.{i}.*`. Each side is promoted from
+  whichever source arrives first — the details event, or the old-convention
+  per-message / `gen_ai.choice` events from other instrumentations — and the
+  later source is skipped, so a span never carries the same payload twice.
+
+### Added
+- `openai` extra: `pip install "last9-genai[openai]"` installs the tested,
+  compatible instrumentation set (`opentelemetry-instrumentation-openai-v2`
+  2.4b0, `opentelemetry-util-genai` 1.1b0, `openai`, `httpx`).
+
 ## [1.3.0] - 2026-04-20
 
 ### Added
