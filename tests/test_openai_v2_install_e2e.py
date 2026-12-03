@@ -181,6 +181,40 @@ def _llm_spans(span_exporter):
     return [s for s in span_exporter.get_finished_spans() if s.name.startswith("chat")]
 
 
+def test_second_install_with_distinct_providers_reports_not_attached(mock_openai_server):
+    first_exporter = InMemorySpanExporter()
+    first_tracer_provider = TracerProvider()
+    first_tracer_provider.add_span_processor(SimpleSpanProcessor(first_exporter))
+    first_logger_provider = LoggerProvider()
+
+    second_exporter = InMemorySpanExporter()
+    second_tracer_provider = TracerProvider()
+    second_tracer_provider.add_span_processor(SimpleSpanProcessor(second_exporter))
+    second_logger_provider = LoggerProvider()
+
+    first = install(
+        tracer_provider=first_tracer_provider,
+        logger_provider=first_logger_provider,
+        set_global=False,
+    )
+    second = install(
+        tracer_provider=second_tracer_provider,
+        logger_provider=second_logger_provider,
+        set_global=False,
+    )
+
+    assert first.openai_instrumented is True
+    assert second.openai_instrumented is False
+    assert "already attached to different providers" in (second.openai_instrumentation_error or "")
+
+    _chat_completion(mock_openai_server)
+    first.shutdown()
+    second.shutdown()
+
+    assert _llm_spans(first_exporter)
+    assert _llm_spans(second_exporter) == []
+
+
 def test_install_capture_content_default_produces_content(stack, mock_openai_server):
     span_exporter, log_exporter, tracer_provider, logger_provider = stack
     handle = install(
