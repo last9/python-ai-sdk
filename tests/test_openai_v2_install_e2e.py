@@ -215,6 +215,61 @@ def test_second_install_with_distinct_providers_reports_not_attached(mock_openai
     assert _llm_spans(second_exporter) == []
 
 
+def test_concurrent_installs_with_distinct_providers_attach_once(mock_openai_server, monkeypatch):
+    from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
+
+    # Hold each thread's first attachment check at a barrier so both threads
+    # check before either attaches. When attachment is serialized, the second
+    # thread cannot reach its check, the barrier times out, and the first
+    # thread proceeds alone.
+    barrier = threading.Barrier(2, timeout=1)
+    checked = threading.local()
+    original = OpenAIInstrumentor.is_instrumented_by_opentelemetry
+
+    def is_instrumented(self):
+        result = original.fget(self)
+        if not getattr(checked, "done", False):
+            checked.done = True
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+        return result
+
+    monkeypatch.setattr(
+        OpenAIInstrumentor, "is_instrumented_by_opentelemetry", property(is_instrumented)
+    )
+
+    exporters = [InMemorySpanExporter(), InMemorySpanExporter()]
+    handles = [None, None]
+
+    def run_install(index):
+        tracer_provider = TracerProvider()
+        tracer_provider.add_span_processor(SimpleSpanProcessor(exporters[index]))
+        handles[index] = install(
+            tracer_provider=tracer_provider,
+            logger_provider=LoggerProvider(),
+            set_global=False,
+        )
+
+    threads = [threading.Thread(target=run_install, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    statuses = [handle.openai_instrumented for handle in handles]
+    assert sorted(statuses) == [False, True]
+
+    _chat_completion(mock_openai_server)
+    for handle in handles:
+        handle.shutdown()
+
+    owner = statuses.index(True)
+    assert _llm_spans(exporters[owner])
+    assert _llm_spans(exporters[1 - owner]) == []
+
+
 def test_install_capture_content_default_produces_content(stack, mock_openai_server):
     span_exporter, log_exporter, tracer_provider, logger_provider = stack
     handle = install(
