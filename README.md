@@ -19,7 +19,7 @@ OpenTelemetry SDK for Python that tracks LLM cost, conversations, and agent work
 ## Quick Start
 
 ```bash
-pip install last9-genai opentelemetry-exporter-otlp-proto-grpc
+pip install "last9-genai[openai,otlp]"
 ```
 
 ```python
@@ -87,7 +87,7 @@ from opentelemetry.instrumentation.openai_v2 import OpenAIInstrumentor
 from last9_genai import Last9SpanProcessor, Last9LogToSpanProcessor
 import os
 
-os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = "true"
+os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = "SPAN_AND_EVENT"
 
 log_bridge = Last9LogToSpanProcessor()
 
@@ -132,14 +132,14 @@ def handle_query(query: str):
 | `OTEL_SERVICE_NAME` | Service name in traces | `unknown-service` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP endpoint URL | required |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Auth headers (`key=value`) | required |
-| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Capture prompt/completion bodies | `false` |
+| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | Capture prompt/completion bodies: `NO_CONTENT` (default), `SPAN_ONLY`, `EVENT_ONLY`, `SPAN_AND_EVENT` | `NO_CONTENT` |
 | `OTEL_RESOURCE_ATTRIBUTES` | Additional resource attributes | — |
 
 ### `install()` kwargs
 
 | Kwarg | Description | Default |
 |-------|-------------|---------|
-| `capture_content` | Sets `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` | `True` |
+| `capture_content` | Sets `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_AND_EVENT`. An already-set value is kept — `capture_content=False` preserves your existing environment policy rather than force-disabling capture — except legacy `true`, which the util-genai handler rejects and which is upgraded to `SPAN_AND_EVENT` | `True` |
 | `instrument_openai` | Call `OpenAIInstrumentor().instrument(logger_provider=...)` | `True` |
 | `set_global` | Register providers as OTel globals | `True` |
 | `tracer_provider` | Provide an existing `TracerProvider` | `None` |
@@ -196,7 +196,26 @@ your app
                                                  onto the active span
 ```
 
-**How `Last9LogToSpanProcessor` works:** `opentelemetry-instrumentation-openai-v2` emits prompt/completion content as OTel log records (new GenAI semconv), not span attributes. The bridge listens to those log records and writes `gen_ai.prompt`, `gen_ai.completion`, span events, and indexed `gen_ai.prompt.{i}.*` / `gen_ai.completion.{i}.*` onto the active span — so the Last9 LLM dashboard can render them.
+**How `Last9LogToSpanProcessor` works:** the supported openai-v2 stack (≥ 2.4b0 with util-genai 1.1b0) emits message content in the `gen_ai.client.inference.operation.details` log record (both streaming and non-streaming calls), and older/other instrumentations emit the per-message events plus `gen_ai.choice`. The bridge promotes whichever source arrives first for a span — writing `gen_ai.prompt`, `gen_ai.completion`, span events, and indexed `gen_ai.prompt.{i}.*` / `gen_ai.completion.{i}.*` — and skips the other source, so one call is never promoted twice.
+
+## Supported instrumentation versions
+
+`install(instrument_openai=True)` uses `opentelemetry-instrumentation-openai-v2`.
+Tested, working combination (pinned for you by the `openai` extra):
+
+| Package | Tested version | Notes |
+|---------|---------------|-------|
+| `opentelemetry-instrumentation-openai-v2` | 2.4b0 | imports `opentelemetry.util.genai.instruments` |
+| `opentelemetry-util-genai` | 1.1b0 | 1.2b0/1.3b0 made that module private and break the import |
+| `openai` | ≥ 1.26.0 (tested with 3.62.2) | required by the instrumentor |
+| `httpx` | ≥ 0.23.0 | the instrumentor imports `httpx` directly; recent `openai` releases may only pull the `httpx2` fork |
+
+If the instrumentor is missing, its dependencies are incompatible, or
+`OpenAIInstrumentor().instrument()` returns without attaching (OTel's
+dependency-conflict admission check), `install()` logs a warning naming the
+problem and how to fix it, and sets `handle.openai_instrumented = False` /
+`handle.openai_instrumentation_error`. Your application keeps running — it
+just won't produce GenAI spans.
 
 ## Troubleshooting
 
@@ -204,7 +223,12 @@ your app
 
 Two likely causes:
 
-1. `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is not `true`. `install(capture_content=True)` sets this automatically.
+1. `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is not a valid capture
+   mode (`SPAN_AND_EVENT`, `SPAN_ONLY`, `EVENT_ONLY`). The legacy value `true`
+   is **rejected** by the util-genai handler that openai-v2 ≥ 2.4b0 emits
+   through — it logs "true is not a valid option" and content capture stays
+   off. `install(capture_content=True)` sets `SPAN_AND_EVENT` automatically and
+   upgrades a preset `true`.
 2. `OpenAIInstrumentor().instrument()` was called without `logger_provider=`. The bridge only receives events if openai-v2 routes logs to the same `LoggerProvider`. `install()` handles this automatically.
 
 ### No traces appearing in Last9

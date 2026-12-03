@@ -197,3 +197,212 @@ def test_no_active_span_drops_event(setup_providers):
         )
     )
     assert exporter.get_finished_spans() == ()
+
+
+def test_inference_details_event_prompts_and_completions(setup_providers):
+    """openai-v2 >= 2.4b0 (non-streaming) emits only the details event."""
+    tracer, logger, exporter, _ = setup_providers
+    with tracer.start_as_current_span("chat gpt-4o-mini") as span:
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.client.inference.operation.details",
+                attributes={
+                    "gen_ai.input.messages": [
+                        {
+                            "role": "user",
+                            "parts": [{"type": "text", "content": "Say hello"}],
+                        }
+                    ],
+                    "gen_ai.output.messages": [
+                        {
+                            "role": "assistant",
+                            "parts": [{"type": "text", "content": "Hello from mock provider"}],
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+                context=trace.set_span_in_context(span),
+            )
+        )
+
+    attrs = dict(exporter.get_finished_spans()[0].attributes)
+    assert attrs["gen_ai.prompt.0.role"] == "user"
+    assert attrs["gen_ai.prompt.0.content"] == "Say hello"
+    assert json.loads(attrs["gen_ai.prompt"]) == [{"role": "user", "content": "Say hello"}]
+    assert attrs["gen_ai.completion.0.role"] == "assistant"
+    assert attrs["gen_ai.completion.0.content"] == "Hello from mock provider"
+    assert attrs["gen_ai.completion.0.finish_reason"] == "stop"
+    assert attrs["gen_ai.completion.0.index"] == 0
+    assert json.loads(attrs["gen_ai.completion"]) == [
+        {
+            "role": "assistant",
+            "content": "Hello from mock provider",
+            "finish_reason": "stop",
+            "index": 0,
+        }
+    ]
+
+    events = {e.name for e in exporter.get_finished_spans()[0].events}
+    assert "gen_ai.content.prompt" in events
+    assert "gen_ai.content.completion" in events
+
+
+def test_inference_details_event_skips_outputs_when_choice_events_present(setup_providers):
+    """When gen_ai.choice events arrive first (old-convention emitters), the
+    details event must not promote the same completion twice."""
+    tracer, logger, exporter, _ = setup_providers
+    with tracer.start_as_current_span("chat gpt-4o") as span:
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.choice",
+                body={
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "streamed reply"},
+                },
+                context=trace.set_span_in_context(span),
+            )
+        )
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.client.inference.operation.details",
+                attributes={
+                    "gen_ai.input.messages": [
+                        {
+                            "role": "user",
+                            "parts": [{"type": "text", "content": "hi"}],
+                        }
+                    ],
+                    "gen_ai.output.messages": [
+                        {
+                            "role": "assistant",
+                            "parts": [{"type": "text", "content": "streamed reply"}],
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+                context=trace.set_span_in_context(span),
+            )
+        )
+
+    attrs = dict(exporter.get_finished_spans()[0].attributes)
+    assert json.loads(attrs["gen_ai.prompt"]) == [{"role": "user", "content": "hi"}]
+    completions = json.loads(attrs["gen_ai.completion"])
+    assert completions == [
+        {
+            "role": "assistant",
+            "content": "streamed reply",
+            "finish_reason": "stop",
+            "index": 0,
+        }
+    ]
+    assert attrs["gen_ai.completion.0.index"] == 0
+    assert "gen_ai.completion.1.role" not in attrs
+
+
+def test_inference_details_event_wins_when_it_arrives_first(setup_providers):
+    """Reverse order: once the details event has provided completions, later
+    gen_ai.choice events are skipped instead of duplicating the response."""
+    tracer, logger, exporter, _ = setup_providers
+    with tracer.start_as_current_span("chat gpt-4o") as span:
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.client.inference.operation.details",
+                attributes={
+                    "gen_ai.input.messages": [
+                        {
+                            "role": "user",
+                            "parts": [{"type": "text", "content": "hi"}],
+                        }
+                    ],
+                    "gen_ai.output.messages": [
+                        {
+                            "role": "assistant",
+                            "parts": [{"type": "text", "content": "detailed reply"}],
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+                context=trace.set_span_in_context(span),
+            )
+        )
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.choice",
+                body={
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "detailed reply"},
+                },
+                context=trace.set_span_in_context(span),
+            )
+        )
+
+    attrs = dict(exporter.get_finished_spans()[0].attributes)
+    assert json.loads(attrs["gen_ai.prompt"]) == [{"role": "user", "content": "hi"}]
+    assert json.loads(attrs["gen_ai.completion"]) == [
+        {
+            "role": "assistant",
+            "content": "detailed reply",
+            "finish_reason": "stop",
+            "index": 0,
+        }
+    ]
+    assert "gen_ai.completion.1.role" not in attrs
+
+
+def test_message_events_win_when_they_arrive_before_details(setup_providers):
+    """Old-convention per-message events and the details event both carry
+    prompts; first source wins."""
+    tracer, logger, exporter, _ = setup_providers
+    with tracer.start_as_current_span("chat gpt-4o") as span:
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.user.message",
+                body={"role": "user", "content": "legacy prompt"},
+                context=trace.set_span_in_context(span),
+            )
+        )
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.client.inference.operation.details",
+                attributes={
+                    "gen_ai.input.messages": [
+                        {
+                            "role": "user",
+                            "parts": [{"type": "text", "content": "legacy prompt"}],
+                        }
+                    ],
+                    "gen_ai.output.messages": [
+                        {
+                            "role": "assistant",
+                            "parts": [{"type": "text", "content": "reply"}],
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+                context=trace.set_span_in_context(span),
+            )
+        )
+
+    attrs = dict(exporter.get_finished_spans()[0].attributes)
+    assert json.loads(attrs["gen_ai.prompt"]) == [{"role": "user", "content": "legacy prompt"}]
+    assert "gen_ai.prompt.1.role" not in attrs
+    # Completions still promoted from the details event (its first source).
+    assert json.loads(attrs["gen_ai.completion"])[0]["content"] == "reply"
+
+
+def test_inference_details_event_without_message_attributes_ignored(setup_providers):
+    tracer, logger, exporter, _ = setup_providers
+    with tracer.start_as_current_span("chat") as span:
+        logger.emit(
+            LogRecord(
+                event_name="gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.request.model": "gpt-4o"},
+                context=trace.set_span_in_context(span),
+            )
+        )
+
+    attrs = dict(exporter.get_finished_spans()[0].attributes)
+    assert "gen_ai.prompt" not in attrs
+    assert "gen_ai.completion" not in attrs
