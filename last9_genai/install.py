@@ -214,8 +214,19 @@ def _maybe_instrument_openai(
 
     instrumentor = OpenAIInstrumentor()
     if instrumentor.is_instrumented_by_opentelemetry:
-        # Already instrumented — don't double-wrap.
-        return True, None
+        # The OpenAI instrumentor is process-wide and does not expose the
+        # providers it captured when it attached. Reusing it cannot establish
+        # that telemetry will flow through this handle's providers, so do not
+        # report this handle as successfully instrumented.
+        message = (
+            "Last9 GenAI: OpenAI instrumentation not attached to this handle — "
+            "the process-wide OpenAI instrumentor is already attached to different "
+            "providers (or its provider ownership cannot be verified). Reuse the "
+            "original InstallHandle, or uninstrument OpenAI before installing with "
+            "new providers."
+        )
+        _logger.warning(message)
+        return False, message
     # Pass the providers explicitly: instrumentation must use the same
     # LoggerProvider the bridge is attached to, and must not depend on
     # install()'s providers having been registered as OTel globals.
