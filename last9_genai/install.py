@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -32,6 +33,11 @@ _logger = logging.getLogger("last9_genai")
 CAPTURE_CONTENT_MODE_SPAN_AND_EVENT = "SPAN_AND_EVENT"
 
 _OPENAI_INSTRUMENTATION_PACKAGE = "opentelemetry-instrumentation-openai-v2"
+
+# OpenAIInstrumentor is a process-wide singleton and BaseInstrumentor's
+# check-then-wrap is unsynchronized: concurrent install() calls could both see
+# it unattached, both report success and route each request to both handles.
+_openai_attach_lock = threading.Lock()
 
 _INSTRUMENTATION_HINT = (
     "Install the OpenAI instrumentation extra: "
@@ -212,7 +218,17 @@ def _maybe_instrument_openai(
         _logger.warning(message)
         return False, message
 
-    instrumentor = OpenAIInstrumentor()
+    with _openai_attach_lock:
+        return _attach_openai_instrumentor(OpenAIInstrumentor(), tracer_provider, logger_provider)
+
+
+def _attach_openai_instrumentor(
+    instrumentor, tracer_provider: TracerProvider, logger_provider: LoggerProvider
+) -> tuple[bool, Optional[str]]:
+    """Attach ``instrumentor`` unless another handle already owns it.
+
+    Callers must hold ``_openai_attach_lock``.
+    """
     if instrumentor.is_instrumented_by_opentelemetry:
         # The OpenAI instrumentor is process-wide and does not expose the
         # providers it captured when it attached. Reusing it cannot establish

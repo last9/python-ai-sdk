@@ -27,7 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `install()` passes its tracer and logger providers to
   `OpenAIInstrumentor().instrument()` explicitly, so instrumentation works even
   when `set_global=False` (previously the instrumentor attached to the OTel
-  global provider and produced no spans).
+  global provider and produced no spans). The instrumentor is process-wide, so
+  only the first `install()` attaches it, even under concurrent calls; later
+  handles report `openai_instrumented=False` with a diagnostic.
 - **`Last9LogToSpanProcessor` promotes the new-convention
   `gen_ai.client.inference.operation.details` event** (the only event
   openai-v2 2.4b0 emits, streaming or not): input messages become
